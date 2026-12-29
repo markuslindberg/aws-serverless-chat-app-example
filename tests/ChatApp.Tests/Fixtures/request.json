@@ -1,0 +1,1 @@
+{"headers":{"Authorization":"private-header","X-Amz-Security-Token":"private-token"},"requestContext":{"connectionId":"alice","routeKey":"$default","stage":"chat"},"body":"hello Bob","isBase64Encoded":false}

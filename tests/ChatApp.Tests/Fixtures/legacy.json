@@ -1,0 +1,1 @@
+{"version":"0","id":"d31cb182-6567-43af-974b-85ad494f1567","region":"eu-north-1","source":"WebSocketRequestFunction","detail-type":"ChatMessageReceived","detail":{"ChatId":"DEFAULT","SenderConnectionId":"alice","Message":"hello Bob"}}

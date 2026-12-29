@@ -1,28 +1,11 @@
-﻿using Amazon.CDK;
+using Amazon.CDK;
+using Cdk;
 
-namespace Cdk
+var app = new App();
+var regions = new[] { "eu-north-1", "eu-central-1" };
+foreach (var region in regions)
 {
-    sealed class Program
-    {
-        public static void Main(string[] args)
-        {
-            var app = new App();
-
-            var regionsToDeploy = new[] { "eu-north-1", "eu-central-1" };
-
-            foreach (var region in regionsToDeploy)
-            {
-                var stack = new ChatAppStack(app, $"ChatAppStack-{region}", new ChatAppStackProps
-                {
-                    RegionsToReplicate = regionsToDeploy.Where(x => x != region).ToList(),
-                    Env = new Amazon.CDK.Environment
-                    {
-                        Region = region
-                    }
-                });
-            }
-
-            app.Synth();
-        }
-    }
+    _ = new ChatAppStack(app, region, regions.Single(peer => peer != region));
 }
+
+app.Synth();

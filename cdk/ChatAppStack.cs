@@ -1,178 +1,176 @@
 using Amazon.CDK;
-using Amazon.CDK.AWS.Apigatewayv2.Alpha;
-using Amazon.CDK.AWS.Apigatewayv2.Integrations.Alpha;
+using Amazon.CDK.AWS.Apigatewayv2;
 using Amazon.CDK.AWS.DynamoDB;
 using Amazon.CDK.AWS.Events;
 using Amazon.CDK.AWS.IAM;
 using Amazon.CDK.AWS.Lambda;
+using Amazon.CDK.AWS.Logs;
+using Amazon.CDK.AWS.SQS;
+using Amazon.CDK.AwsApigatewayv2Authorizers;
+using Amazon.CDK.AwsApigatewayv2Integrations;
 using Constructs;
 using Attribute = Amazon.CDK.AWS.DynamoDB.Attribute;
+using CfnRule = Amazon.CDK.AWS.Events.CfnRule;
+using Targets = Amazon.CDK.AWS.Events.Targets;
 
-namespace Cdk
+namespace Cdk;
+
+internal sealed class ChatAppStack : Stack
 {
-    public class ChatAppStack : Stack
+    internal ChatAppStack(Construct scope, string region, string peerRegion)
+        : base(scope, $"ChatAppStack-{region}", new StackProps { Env = new Amazon.CDK.Environment { Region = region } })
     {
-        internal ChatAppStack(Construct scope, string id, ChatAppStackProps? props = null) : base(scope, id, props)
+        var table = new Table(this, "ChatConnectionsTable", new TableProps
         {
-            var table = new Table(this, "ChatConnectionsTable", new TableProps
+            TableName = "ChatConnectionsTable",
+            PartitionKey = new Attribute { Name = "chatId", Type = AttributeType.STRING },
+            SortKey = new Attribute { Name = "connectionId", Type = AttributeType.STRING },
+            TimeToLiveAttribute = "ttl",
+            RemovalPolicy = RemovalPolicy.DESTROY,
+            BillingMode = BillingMode.PAY_PER_REQUEST
+        });
+        var bus = new EventBus(this, "ChatEventBus", new EventBusProps { EventBusName = "ChatEventBus" });
+        var connect = Handler("Connect", new() { ["TABLE_NAME"] = table.TableName });
+        var disconnect = Handler("Disconnect", new() { ["TABLE_NAME"] = table.TableName });
+        var publish = Handler("Request", new() { ["BUS_NAME"] = bus.EventBusName });
+        table.Grant(connect, "dynamodb:PutItem");
+        table.Grant(disconnect, "dynamodb:DeleteItem");
+        bus.GrantPutEventsTo(publish);
+
+        var api = new WebSocketApi(this, "WebSocketApi", new WebSocketApiProps
+        {
+            ApiName = "WebSocketApi",
+            Description = "A regional WebSocket API for the multi-region chat application",
+            ConnectRouteOptions = new WebSocketRouteOptions
             {
-                TableName = "ChatConnectionsTable",
-                PartitionKey = new Attribute { Name = "chatId", Type = AttributeType.STRING },
-                SortKey = new Attribute { Name = "connectionId", Type = AttributeType.STRING },
-                TimeToLiveAttribute = "ttl",
-                RemovalPolicy = RemovalPolicy.DESTROY,
-                BillingMode = BillingMode.PAY_PER_REQUEST
-            });
-
-            var eventBus = new EventBus(this, "ChatEventBus", new EventBusProps
+                Authorizer = new WebSocketIamAuthorizer(),
+                Integration = new WebSocketLambdaIntegration("ConnectIntegration", connect)
+            },
+            DisconnectRouteOptions = new WebSocketRouteOptions
             {
-                EventBusName = "ChatEventBus"
-            });
-
-            var connectLambda = new ChatAppLambda(this, "WebSocketConnectLambda", new FunctionProps
+                Integration = new WebSocketLambdaIntegration("DisconnectIntegration", disconnect)
+            },
+            DefaultRouteOptions = new WebSocketRouteOptions
             {
-                FunctionName = "WebSocketConnectFunction",
-                Description = "Handles the connect event emitted by the WebSocket API Gateway",
-                Handler = "ChatApp::ChatApp.Functions.WebSocketConnectFunction::HandleAsync",
-                Environment = new Dictionary<string, string>
-                {
-                    { "TABLE_NAME", table.TableName }
-                }
-            });
+                Integration = new WebSocketLambdaIntegration("DefaultRouteIntegration", publish)
+            }
+        });
+        var stage = new WebSocketStage(this, "WebSocketStage", new WebSocketStageProps
+        {
+            WebSocketApi = api,
+            StageName = "chat",
+            AutoDeploy = true,
+            Throttle = new ThrottleSettings { RateLimit = 10, BurstLimit = 20 }
+        });
+        var deliver = Handler("Response", new()
+        {
+            ["TABLE_NAME"] = table.TableName,
+            ["WEBSOCKET_URL"] = stage.CallbackUrl
+        }, timeoutSeconds: 30);
+        table.Grant(deliver, "dynamodb:Query", "dynamodb:DeleteItem");
+        deliver.AddToRolePolicy(new PolicyStatement(new PolicyStatementProps
+        {
+            Actions = ["execute-api:ManageConnections"],
+            Resources = [$"arn:{Partition}:execute-api:{Region}:{Account}:{api.ApiId}/{stage.StageName}/POST/@connections/*"]
+        }));
+        ConfigureDelivery(bus, deliver, peerRegion);
 
-            var disconnectLambda = new ChatAppLambda(this, "WebSocketDisconnectLambda", new FunctionProps
-            {
-                FunctionName = "WebSocketDisconnectFunction",
-                Description = "Handles the disconnect event emitted by the WebSocket API Gateway",
-                Handler = "ChatApp::ChatApp.Functions.WebSocketDisconnectFunction::HandleAsync",
-                Environment = new Dictionary<string, string>
-                {
-                    { "TABLE_NAME", table.TableName }
-                }
-            });
-
-            var requestLambda = new ChatAppLambda(this, "WebSocketRequestLambda", new FunctionProps
-            {
-                FunctionName = "WebSocketRequestFunction",
-                Description = "Handles requests sent via WebSocket API Gateway",
-                Handler = "ChatApp::ChatApp.Functions.WebSocketRequestFunction::HandleAsync",
-                Environment = new Dictionary<string, string>
-                {
-                    { "BUS_NAME", eventBus.EventBusName }
-                }
-            });
-
-            var webSocketApi = new WebSocketApi(this, "WebSocketApi", new WebSocketApiProps
-            {
-                ApiName = "WebSocketApi",
-                Description = "A regional WebSocket API for the multi-region chat application",
-                ConnectRouteOptions = new WebSocketRouteOptions
-                {
-                    Integration = new WebSocketLambdaIntegration("ConnectIntegration", connectLambda.Fn)
-                },
-                DisconnectRouteOptions = new WebSocketRouteOptions
-                {
-                    Integration = new WebSocketLambdaIntegration("DisconnectIntegration", disconnectLambda.Fn)
-                },
-                DefaultRouteOptions = new WebSocketRouteOptions
-                {
-                    Integration = new WebSocketLambdaIntegration("DefaultRouteIntegration", requestLambda.Fn)
-                }
-            });
-
-            var webSocketStage = new WebSocketStage(this, "WebSocketStage", new WebSocketStageProps
-            {
-                WebSocketApi = webSocketApi,
-                StageName = "chat",
-                AutoDeploy = true
-            });
-
-            var responseLambda = new ChatAppLambda(this, "WebSocketResponseLambda", new FunctionProps
-            {
-                FunctionName = "WebSocketResponseFunction",
-                Description = "Handles \"ChatMessageReceived\" events by determining the target connection ids and pushes the message to the clients",
-                Handler = "ChatApp::ChatApp.Functions.WebSocketResponseFunction::HandleAsync",
-                Environment = new Dictionary<string, string>
-                {
-                    { "TABLE_NAME", table.TableName },
-                    { "WEBSOCKET_URL", webSocketStage.CallbackUrl }
-                }
-            });
-
-            var allowConnectionManagementOnApiGatewayPolicy = new PolicyStatement(new PolicyStatementProps
-            {
-                Effect = Effect.ALLOW,
-                Resources = new[] { $"arn:aws:execute-api:{Region}:{Account}:{webSocketApi.ApiId}/{webSocketStage.StageName}/*" },
-                Actions = new[] { "execute-api:ManageConnections" }
-            });
-
-            var crossRegionEventRole = new Role(this, "CrossRegionRole", new RoleProps
-            {
-                InlinePolicies = { },
-                AssumedBy = new ServicePrincipal("events.amazonaws.com")
-            });
-
-            var crossRegionalEventBusTargets = props!.RegionsToReplicate!.Select(region => new Amazon.CDK.AWS.Events.Targets.EventBus(
-                Amazon.CDK.AWS.Events.EventBus.FromEventBusArn(this, $"WebSocketBus-{region}", $"arn:aws:events:{region}:{this.Account}:event-bus/{eventBus.EventBusName}"),
-                new Amazon.CDK.AWS.Events.Targets.EventBusProps
-                {
-                    Role = crossRegionEventRole
-                }));
-
-            new Amazon.CDK.AWS.Events.Rule(this, "ProcessRequestRole", new Amazon.CDK.AWS.Events.RuleProps
-            {
-                EventBus = eventBus,
-                Enabled = true,
-                RuleName = "ProcessChatMessage",
-                Description = "Invokes a Lambda function for each chat message to push the event via websocket and replicates the event to event buses in other regions",
-                EventPattern = new EventPattern
-                {
-                    DetailType = new[] { "ChatMessageReceived" },
-                    Source = new[] { "WebSocketRequestFunction" }
-                },
-                Targets = crossRegionalEventBusTargets.Cast<IRuleTarget>()
-                    .Append(new Amazon.CDK.AWS.Events.Targets.LambdaFunction(responseLambda.Fn))
-                    .ToArray()
-            });
-
-            table.GrantFullAccess(connectLambda.Fn);
-            table.GrantFullAccess(disconnectLambda.Fn);
-            table.GrantFullAccess(requestLambda.Fn);
-            table.GrantReadData(responseLambda.Fn);
-            eventBus.GrantPutEventsTo(requestLambda.Fn);
-            responseLambda.Fn.AddToRolePolicy(allowConnectionManagementOnApiGatewayPolicy);
-
-            new CfnOutput(this, "bucketName", new CfnOutputProps
-            {
-                Value = webSocketStage.Url,
-                Description = "WebSocket API Url",
-                ExportName = $"websocket-api-{Region}",
-            });
-        }
+        _ = new CfnOutput(this, "bucketName", new CfnOutputProps
+        {
+            Value = stage.Url,
+            Description = "WebSocket API Url",
+            ExportName = $"websocket-api-{Region}"
+        });
     }
 
-    public class ChatAppLambda : Construct
+    private void ConfigureDelivery(EventBus bus, Function deliver, string peerRegion)
     {
-        public Function Fn { get; set; }
-        public ChatAppLambda(Construct scope, string id, FunctionProps props) : base(scope, id)
+        var targetFailures = FailureQueue("EventBridgeFailures");
+        var executionFailures = FailureQueue("ExecutionFailures");
+        // The L2 SqsDestination also grants queue discovery; Lambda only needs SendMessage.
+        executionFailures.Grant(deliver, "sqs:SendMessage");
+        _ = new CfnEventInvokeConfig(this, "DeliveryRetries", new CfnEventInvokeConfigProps
         {
-            Fn = new Function(this, id, new FunctionProps
+            FunctionName = deliver.FunctionName,
+            Qualifier = "$LATEST",
+            MaximumEventAgeInSeconds = 300,
+            MaximumRetryAttempts = 2,
+            DestinationConfig = new CfnEventInvokeConfig.DestinationConfigProperty
             {
-                FunctionName = props.FunctionName,
-                Description = props.Description,
-                Handler = props.Handler,
-                Environment = props.Environment,
-                Code = Code.FromAsset("../src/ChatApp/bin/Release/net6.0/ChatApp.zip"),
-                Runtime = Runtime.DOTNET_6,
-                Timeout = Duration.Seconds(5),
-                MemorySize = 256,
-                Tracing = Tracing.ACTIVE
-            });
-        }
+                OnFailure = new CfnEventInvokeConfig.OnFailureProperty { Destination = executionFailures.QueueArn }
+            }
+        });
+        _ = new Rule(this, "ProcessRequestRole", new RuleProps
+        {
+            EventBus = bus,
+            RuleName = "ProcessChatMessage",
+            EventPattern = ChatMessages(),
+            Targets = [new Targets.LambdaFunction(deliver, new Targets.LambdaFunctionProps
+            {
+                MaxEventAge = Duration.Minutes(5),
+                RetryAttempts = 2,
+                DeadLetterQueue = targetFailures
+            })]
+        });
+
+        var peer = EventBus.FromEventBusArn(this, $"WebSocketBus-{peerRegion}",
+            $"arn:{Partition}:events:{peerRegion}:{Account}:event-bus/{bus.EventBusName}");
+        var role = new Role(this, "CrossRegionRole", new RoleProps
+        {
+            AssumedBy = new ServicePrincipal("events.amazonaws.com")
+        });
+        var forward = new Rule(this, "ForwardChatMessage", new RuleProps
+        {
+            EventBus = bus,
+            RuleName = "ForwardChatMessage",
+            EventPattern = ChatMessages(Region),
+            Targets = [new Targets.EventBus(peer, new Targets.EventBusProps
+            {
+                Role = role,
+                DeadLetterQueue = targetFailures
+            })]
+        });
+        // The EventBus target does not expose retry options.
+        ((CfnRule)forward.Node.DefaultChild!).AddPropertyOverride("Targets.0.RetryPolicy",
+            new Dictionary<string, object> { ["MaximumEventAgeInSeconds"] = 300, ["MaximumRetryAttempts"] = 2 });
     }
 
-    public class ChatAppStackProps : StackProps
+    private static EventPattern ChatMessages(string? origin = null) => new()
     {
-        public IList<string>? RegionsToReplicate { get; set; }
+        DetailType = ["ChatMessageReceived"],
+        Source = ["WebSocketRequestFunction"],
+        Region = origin is null ? null : [origin]
+    };
+
+    private Queue FailureQueue(string id) => new(this, id, new QueueProps
+    {
+        Encryption = QueueEncryption.SQS_MANAGED,
+        EnforceSSL = true,
+        RetentionPeriod = Duration.Days(1)
+    });
+
+    private Function Handler(string operation, Dictionary<string, string> environment, int timeoutSeconds = 5)
+    {
+        var name = $"WebSocket{operation}Function";
+        var id = $"WebSocket{operation}Lambda";
+        // Keep the original nested construct path and therefore the deployed logical IDs.
+        var scope = new Construct(this, id);
+        return new Function(scope, id, new FunctionProps
+        {
+            FunctionName = name,
+            Handler = $"ChatApp::ChatApp.Functions.{name}::HandleAsync",
+            Environment = environment,
+            Code = Code.FromAsset("../artifacts/ChatApp.zip"),
+            Runtime = Runtime.DOTNET_10,
+            Architecture = Architecture.X86_64,
+            Timeout = Duration.Seconds(timeoutSeconds),
+            MemorySize = 256,
+            Tracing = Tracing.ACTIVE,
+            LogGroup = new LogGroup(scope, "Logs", new LogGroupProps
+            {
+                Retention = RetentionDays.ONE_WEEK,
+                RemovalPolicy = RemovalPolicy.DESTROY
+            })
+        });
     }
 }

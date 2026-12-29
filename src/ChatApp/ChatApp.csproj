@@ -1,38 +1,30 @@
 <Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
-		<TargetFramework>net6.0</TargetFramework>
-		<ImplicitUsings>enable</ImplicitUsings>
-		<Nullable>enable</Nullable>
+		<RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
 		<GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
 		<GenerateDocumentationFile>false</GenerateDocumentationFile>
 		<AWSProjectType>Lambda</AWSProjectType>
 		<CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
-		<PublishReadyToRun>true</PublishReadyToRun>
 		<Version>1.0.0</Version>
 		<AssemblyVersion>1.0.0.0</AssemblyVersion>
 		<FileVersion>1.0.0.0</FileVersion>
 	</PropertyGroup>
 	<ItemGroup>
-		<PackageReference Include="Amazon.Lambda.APIGatewayEvents" Version="2.6.0" />
-		<PackageReference Include="Amazon.Lambda.CloudWatchEvents" Version="4.3.0" />
-		<PackageReference Include="Amazon.Lambda.Core" Version="2.1.0" />
-		<PackageReference Include="Amazon.Lambda.Serialization.SystemTextJson" Version="2.3.1" />
-		<PackageReference Include="AWSSDK.ApiGatewayManagementApi" Version="3.7.200.16" />
-		<PackageReference Include="AWSSDK.DynamoDBv2" Version="3.7.200.17" />
-		<PackageReference Include="AWSSDK.EventBridge" Version="3.7.200.16" />
-		<PackageReference Include="AWSXRayRecorder.Core" Version="2.14.0" />
-		<PackageReference Include="AWSXRayRecorder.Handlers.AwsSdk" Version="2.12.0" />
-		<PackageReference Include="AWSXRayRecorder.Handlers.System.Net" Version="2.11.0" />
-		<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="7.0.0" />
-		<PackageReference Include="Serilog" Version="3.0.1" />
-		<PackageReference Include="Serilog.Formatting.Compact" Version="1.1.0" />
-		<PackageReference Include="Serilog.Sinks.Console" Version="4.1.0" />
-		<PackageReference Include="SecurityCodeScan.VS2019" Version="5.6.7" />
-		<PackageReference Include="SonarAnalyzer.CSharp" Version="9.7.0.75501">
+		<PackageReference Include="Amazon.Lambda.APIGatewayEvents" />
+		<PackageReference Include="Amazon.Lambda.CloudWatchEvents" />
+		<PackageReference Include="Amazon.Lambda.Core" />
+		<PackageReference Include="Amazon.Lambda.Serialization.SystemTextJson" />
+		<PackageReference Include="AWSSDK.ApiGatewayManagementApi" />
+		<PackageReference Include="AWSSDK.DynamoDBv2" />
+		<PackageReference Include="AWSSDK.EventBridge" />
+		<PackageReference Include="Serilog" />
+		<PackageReference Include="Serilog.Formatting.Compact" />
+		<PackageReference Include="Serilog.Sinks.Console" />
+		<PackageReference Include="SonarAnalyzer.CSharp">
 		  <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 		  <PrivateAssets>all</PrivateAssets>
 		</PackageReference>
-		<PackageReference Include="StyleCop.Analyzers" Version="1.1.118">
+		<PackageReference Include="StyleCop.Analyzers">
 			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 			<PrivateAssets>all</PrivateAssets>
 		</PackageReference>

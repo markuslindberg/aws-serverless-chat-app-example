@@ -1,32 +1,17 @@
-using Amazon.DynamoDBv2;
-using Amazon.DynamoDBv2.DocumentModel;
 using Amazon.Lambda.APIGatewayEvents;
 using Amazon.Lambda.Core;
-using Microsoft.Extensions.DependencyInjection;
+using Serilog;
 
 namespace ChatApp.Functions;
 
-public sealed class WebSocketDisconnectFunction : RequestResponseFunctionBase
+public sealed class WebSocketDisconnectFunction(IConnectionStore store, ILogger logger)
 {
-    public WebSocketDisconnectFunction() : this(Startup.Configure().BuildServiceProvider())
-    {
-    }
+    public WebSocketDisconnectFunction() : this(Startup.Store(), Startup.Logger) { }
 
-    public WebSocketDisconnectFunction(IServiceProvider serviceProvider) : base(serviceProvider)
-    {
-    }
-
-    protected override async Task<APIGatewayProxyResponse> HandleRequest(APIGatewayProxyRequest request, ILambdaContext context)
-    {
-        var dynamoDbClient = ServiceProvider.GetService<IAmazonDynamoDB>();
-        var tableName = Environment.GetEnvironmentVariable("TABLE_NAME");
-        var table = Table.LoadTable(dynamoDbClient, new TableConfig(tableName));
-        await table.DeleteItemAsync(ChatId.DEFAULT, request.RequestContext.ConnectionId);
-
-        return new APIGatewayProxyResponse
+    public Task<APIGatewayProxyResponse> HandleAsync(APIGatewayProxyRequest request, ILambdaContext context) =>
+        Invocation.RunAsync(context, logger, async (_, token) =>
         {
-            StatusCode = 200,
-            Body = "Disconnected"
-        };
-    }
+            await store.DeleteAsync(request.RequestContext.ConnectionId, token);
+            return new APIGatewayProxyResponse { StatusCode = 200, Body = "Disconnected" };
+        });
 }

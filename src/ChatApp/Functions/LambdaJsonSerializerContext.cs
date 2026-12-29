@@ -5,6 +5,7 @@ using ChatApp.Events;
 
 namespace ChatApp.Functions;
 
+/// <summary>Wire types shared by API Gateway and EventBridge Lambda entry points.</summary>
 [JsonSerializable(typeof(APIGatewayProxyRequest))]
 [JsonSerializable(typeof(APIGatewayProxyResponse))]
 [JsonSerializable(typeof(CloudWatchEvent<MessageEvent>))]
