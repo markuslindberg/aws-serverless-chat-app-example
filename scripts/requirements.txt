@@ -1,0 +1,12 @@
+botocore==1.45.9
+    # via -r scripts/requirements.in
+jmespath==1.1.0
+    # via botocore
+python-dateutil==4.0.0
+    # via botocore
+tzdata==2026.6
+    # via python-dateutil
+urllib3==2.8.1
+    # via botocore
+websockets==17.4
+    # via -r scripts/requirements.in

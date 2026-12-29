@@ -56,3 +56,5 @@ TestResults/
 **/.serverless/
 
 .secrets
+**/.venv/
+**/__pycache__/

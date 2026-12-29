@@ -14,7 +14,7 @@ public sealed class WebSocketRequestFunction(IEventPublisher publisher, string r
     public Task<APIGatewayProxyResponse> HandleAsync(APIGatewayProxyRequest request, ILambdaContext context) =>
         Invocation.RunAsync(context, logger, async (log, token) =>
         {
-            if (request.IsBase64Encoded || Invocation.Frame(request.Body) is null)
+            if (request.IsBase64Encoded || ChatFrame.Encode(request.Body) is null)
                 return new APIGatewayProxyResponse { StatusCode = 400, Body = "Invalid text frame" };
 
             var message = new MessageEvent
@@ -29,6 +29,8 @@ public sealed class WebSocketRequestFunction(IEventPublisher publisher, string r
             for (var attempt = 1; attempt <= 3; attempt++)
             {
                 bool transient;
+                int? failedEntries = null;
+                string failure;
                 try
                 {
                     var response = await publisher.PublishAsync(message, token);
@@ -40,19 +42,23 @@ public sealed class WebSocketRequestFunction(IEventPublisher publisher, string r
                     }
 
                     transient = entry?.ErrorCode is "InternalFailure" or "ThrottlingException";
+                    failedEntries = response.FailedEntryCount;
+                    failure = transient ? "RetryableEntry" : "RejectedOrInvalidEntry";
                 }
                 catch (AmazonServiceException error)
                 {
                     transient = error.StatusCode is HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError
                         || error.ErrorCode is "ThrottlingException" or "InternalFailure"
                         || error.InnerException is HttpRequestException;
+                    failure = transient ? "RetryableServiceError" : "ServiceError";
                 }
                 catch (HttpRequestException)
                 {
                     transient = true;
+                    failure = "TransportError";
                 }
 
-                log.Warning("Publish failed on attempt {Attempt}: {FailedEntries}", attempt, 1);
+                log.Warning("Publish attempt {Attempt} failed: {FailureCategory}; failed entries: {FailedEntries}", attempt, failure, failedEntries);
                 if (!transient || attempt >= 3)
                     break;
 
