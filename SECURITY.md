@@ -2,13 +2,8 @@
 
 ## Supported Versions
 
-These versions of `Chat App` are currently being supported with security updates.
-
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.x.x   | :white_check_mark: |
-| 0.x.x   | :x:                |
+Only the latest revision of `main` receives fixes. Historical snapshots, .NET 6 builds and forks are not maintained.
 
 ## Reporting a Vulnerability
 
-Only send vulnerability reports via a private conversation. Please prepare proof of the security vulnerability, and if possible, a mitigation strategy if one is identified.
+[Report a vulnerability privately on GitHub](https://github.com/markuslindberg/aws-serverless-chat-app-example/security/advisories/new). Include the affected revision, impact and a minimal reproduction using synthetic data. Do not post reports in public issues or include credentials, chat contents or raw failure records.

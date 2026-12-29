@@ -120,3 +120,7 @@ dotnet_diagnostic.S125.severity = None
     
 # 'System.Exception' should not be thrown by user code
 dotnet_diagnostic.S112.severity = None
+
+[src/ChatApp/Functions/*.cs]
+# Exception messages can contain customer data. Log only exception type and counters.
+dotnet_diagnostic.S6667.severity = none

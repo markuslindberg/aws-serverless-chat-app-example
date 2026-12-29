@@ -1,0 +1,4 @@
+{
+  "private": true,
+  "devDependencies": { "aws-cdk": "2.1152.0" }
+}

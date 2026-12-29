@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/cdk/">
+    <Project Path="cdk/Cdk.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/ChatApp/ChatApp.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Cdk.Tests/Cdk.Tests.csproj" />
+    <Project Path="tests/ChatApp.Tests/ChatApp.Tests.csproj" />
+  </Folder>
+</Solution>

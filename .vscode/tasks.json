@@ -7,7 +7,8 @@
             "type": "process",
             "args": [
                 "build",
-                "${workspaceFolder}/src/ChatApp/ChatApp.csproj",
+                "${workspaceFolder}/ChatApp.slnx",
+                "-p:RestoreLockedMode=true",
                 "/property:GenerateFullPaths=true",
                 "/consoleloggerparameters:NoSummary"
             ],
@@ -15,26 +16,8 @@
         },
         {
             "label": "publish",
-            "command": "dotnet",
+            "command": "${workspaceFolder}/verify.sh",
             "type": "process",
-            "args": [
-                "publish",
-                "${workspaceFolder}/src/ChatApp/ChatApp.csproj",
-                "/property:GenerateFullPaths=true",
-                "/consoleloggerparameters:NoSummary"
-            ],
-            "problemMatcher": "$msCompile"
-        },
-        {
-            "label": "watch",
-            "command": "dotnet",
-            "type": "process",
-            "args": [
-                "watch",
-                "run",
-                "--project",
-                "${workspaceFolder}/src/ChatApp/ChatApp.csproj"
-            ],
             "problemMatcher": "$msCompile"
         }
     ]

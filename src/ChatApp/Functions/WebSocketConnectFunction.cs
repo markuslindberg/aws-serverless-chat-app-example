@@ -1,37 +1,18 @@
-using Amazon.DynamoDBv2;
-using Amazon.DynamoDBv2.DocumentModel;
 using Amazon.Lambda.APIGatewayEvents;
 using Amazon.Lambda.Core;
-using Microsoft.Extensions.DependencyInjection;
+using Serilog;
 
 namespace ChatApp.Functions;
 
-public sealed class WebSocketConnectFunction : RequestResponseFunctionBase
+public sealed class WebSocketConnectFunction(IConnectionStore store, TimeProvider clock, ILogger logger)
 {
-    public WebSocketConnectFunction() : this(Startup.Configure().BuildServiceProvider())
-    {
-    }
+    public WebSocketConnectFunction() : this(Startup.Store(), TimeProvider.System, Startup.Logger) { }
 
-    public WebSocketConnectFunction(IServiceProvider serviceProvider) : base(serviceProvider)
-    {
-    }
-
-    protected override async Task<APIGatewayProxyResponse> HandleRequest(APIGatewayProxyRequest request, ILambdaContext context)
-    {
-        var d = new Document();
-        d["chatId"] = ChatId.DEFAULT;
-        d["connectionId"] = request.RequestContext.ConnectionId;
-        d["ttl"] = DateTimeOffset.Now.AddHours(1).ToUnixTimeSeconds();
-
-        var dynamoDbClient = ServiceProvider.GetService<IAmazonDynamoDB>();
-        var tableName = Environment.GetEnvironmentVariable("TABLE_NAME");
-        var table = Table.LoadTable(dynamoDbClient, new TableConfig(tableName));
-        await table.PutItemAsync(d);
-
-        return new APIGatewayProxyResponse
+    public Task<APIGatewayProxyResponse> HandleAsync(APIGatewayProxyRequest request, ILambdaContext context) =>
+        Invocation.RunAsync(context, logger, async (_, token) =>
         {
-            StatusCode = 200,
-            Body = "Connected"
-        };
-    }
+            var lease = clock.GetUtcNow().AddHours(2).ToUnixTimeSeconds();
+            await store.PutAsync(new Connection(request.RequestContext.ConnectionId, lease), token);
+            return new APIGatewayProxyResponse { StatusCode = 200, Body = "Connected" };
+        });
 }

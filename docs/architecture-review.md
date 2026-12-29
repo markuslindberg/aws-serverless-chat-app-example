@@ -45,19 +45,7 @@ Update both projects, editor tasks, Lambda runtime, publish RID and asset path t
 
 Keep one application assembly. Move AWS calls behind narrow connection-store, event-publisher and WebSocket-sender interfaces. Inject reusable clients and `TimeProvider`; validate settings once per handler. Replace `Table.LoadTable` with explicit key-based SDK operations so IAM does not require table discovery.
 
-```mermaid
-flowchart LR
-  C[Authenticated client] --> G[Regional WebSocket API]
-  G --> L[Connect / disconnect]
-  L --> T[(Regional connections)]
-  G --> P[Validate and publish]
-  P --> B[Regional event bus]
-  B --> D[Local delivery]
-  T --> D
-  D --> G
-  B -->|Only locally originated events| R[Peer event bus]
-  R --> F[Peer delivery]
-```
+See the [regional diagram](../README.md#regional-routing) and [delivery sequence](../ARCHITECTURE.md).
 
 1. Validate text and serialized UTF-8 output size before publishing; reject empty, binary and oversized input. Check the failed count and entry result, retry only transient failures within the deadline, and propagate failure. Do not promise a client-visible acknowledgement from a Lambda status code: WebSocket route responses require explicit configuration.
 2. Add a stable message ID and origin region to the event, with a transition reader for old events. Separate local delivery from peer forwarding. Filter forwarding by local event region, source and detail type; allow local delivery for both origins. Exclude the sender only in its originating region. Assert exactly one peer target per source region and no forwarding of replicated events.

@@ -2,16 +2,12 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net6.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-		<Nullable>enable</Nullable>
+    <DefaultItemExcludes>$(DefaultItemExcludes);node_modules/**;cdk.out/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Amazon.CDK.AWS.APIGatewayv2.Alpha" Version="2.91.0-alpha.0" />
-    <PackageReference Include="Amazon.CDK.AWS.APIGatewayv2.Integrations.Alpha" Version="2.91.0-alpha.0" />
-    <PackageReference Include="Amazon.CDK.Lib" Version="2.91.0" />
-    <PackageReference Include="Constructs" Version="10.2.69" />
+    <PackageReference Include="Amazon.CDK.Lib" />
+    <PackageReference Include="Constructs" />
   </ItemGroup>
 
 </Project>
