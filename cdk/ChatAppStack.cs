@@ -17,9 +17,10 @@ namespace Cdk;
 
 internal sealed class ChatAppStack : Stack
 {
-    internal ChatAppStack(Construct scope, string region, string peerRegion)
+    internal ChatAppStack(Construct scope, string region, string peerRegion, string? alarmTopicName)
         : base(scope, $"ChatAppStack-{region}", new StackProps { Env = new Amazon.CDK.Environment { Region = region } })
     {
+        var monitoring = alarmTopicName is null ? null : new ChatObservability(this, alarmTopicName);
         var table = new Table(this, "ChatConnectionsTable", new TableProps
         {
             TableName = "ChatConnectionsTable",
@@ -62,6 +63,7 @@ internal sealed class ChatAppStack : Stack
             AutoDeploy = true,
             Throttle = new ThrottleSettings { RateLimit = 10, BurstLimit = 20 }
         });
+        monitoring?.AccessLogs(stage);
         var deliver = Handler("Response", new()
         {
             ["TABLE_NAME"] = table.TableName,
@@ -73,7 +75,12 @@ internal sealed class ChatAppStack : Stack
             Actions = ["execute-api:ManageConnections"],
             Resources = [$"arn:{Partition}:execute-api:{Region}:{Account}:{api.ApiId}/{stage.StageName}/POST/@connections/*"]
         }));
-        ConfigureDelivery(bus, deliver, peerRegion);
+        ConfigureDelivery(bus, deliver, peerRegion, monitoring);
+        monitoring?.Handler("Connect", connect);
+        monitoring?.Handler("Disconnect", disconnect);
+        monitoring?.Handler("Request", publish);
+        monitoring?.Handler("Response", deliver);
+        monitoring?.Delivery(deliver);
 
         _ = new CfnOutput(this, "bucketName", new CfnOutputProps
         {
@@ -83,7 +90,7 @@ internal sealed class ChatAppStack : Stack
         });
     }
 
-    private void ConfigureDelivery(EventBus bus, Function deliver, string peerRegion)
+    private void ConfigureDelivery(EventBus bus, Function deliver, string peerRegion, ChatObservability? monitoring)
     {
         var targetFailures = FailureQueue("EventBridgeFailures");
         var executionFailures = FailureQueue("ExecutionFailures");
@@ -100,7 +107,7 @@ internal sealed class ChatAppStack : Stack
                 OnFailure = new CfnEventInvokeConfig.OnFailureProperty { Destination = executionFailures.QueueArn }
             }
         });
-        _ = new Rule(this, "ProcessRequestRole", new RuleProps
+        var process = new Rule(this, "ProcessRequestRole", new RuleProps
         {
             EventBus = bus,
             RuleName = "ProcessChatMessage",
@@ -133,6 +140,10 @@ internal sealed class ChatAppStack : Stack
         // The EventBus target does not expose retry options.
         ((CfnRule)forward.Node.DefaultChild!).AddPropertyOverride("Targets.0.RetryPolicy",
             new Dictionary<string, object> { ["MaximumEventAgeInSeconds"] = 300, ["MaximumRetryAttempts"] = 2 });
+        monitoring?.FailureQueue("EventBridgeFailures", targetFailures);
+        monitoring?.FailureQueue("ExecutionFailures", executionFailures);
+        monitoring?.Rule("Process", bus, process);
+        monitoring?.Rule("Forward", bus, forward);
     }
 
     private static EventPattern ChatMessages(string? origin = null) => new()

@@ -4,7 +4,7 @@ Four .NET 10 Lambda handlers serve one shared room in `eu-north-1` and `eu-centr
 
 ## Try it locally
 
-Use Bash, .NET SDK 10.0.403 or a later 10.0.4xx patch, Node.js 24 LTS with npm, Docker with Linux containers, curl 7.71+ and zip. Registry access is needed; AWS credentials, bootstrap and deployment are not.
+Use Bash, .NET SDK 10.0.403 or a later 10.0.4xx patch, Node.js 24 LTS with npm, Python 3.12, Docker with Linux containers, curl 7.71+ and zip. Registry access is needed; AWS credentials, bootstrap and deployment are not.
 
 ```sh
 ./verify.sh
@@ -16,38 +16,55 @@ The two-client fixture connects Bob and Alice, sends `hello Bob` from Alice, and
 alice -> bob: {"data":"hello Bob"}
 ```
 
-This invokes the real handlers with a simulated bus and callback, not live WebSockets. A separate test pages through a disposable DynamoDB Local table. The script also builds and inspects `artifacts/ChatApp.zip`, writes both templates to `cdk/cdk.out/`, and saves test results in `artifacts/results/`.
+This invokes the real handlers with a simulated bus and callback, not live WebSockets. A separate test pages through a disposable DynamoDB Local table. Verification inspects `artifacts/ChatApp.zip`, synthesizes both regions with and without optional monitoring, and saves test results in `artifacts/results/`. For a quicker Docker-free loop, see [contributor checks](CONTRIBUTING.md#local-checks).
 
 ## Regional routing
 
 ```mermaid
 flowchart LR
-  C[CLI client] -->|Signed connect| G[Regional WebSocket API]
-  G -->|IAM denied| X[Reject handshake]
-  G -->|Authorized connect or disconnect| L[Connection handlers]
-  L --> T[(Regional connections)]
-  G -->|Text| P[Validate and publish]
-  P --> B[Regional event bus]
-  B --> D[Local delivery]
-  T --> D
-  D -->|Other active clients| G
-  B -->|Only locally originated events| R[Peer event bus]
-  R --> F[Peer delivery]
+  A[Stockholm clients] <-->|Signed connection and callbacks| NAPI
+  F[Frankfurt clients] <-->|Signed connection and callbacks| CAPI
+  subgraph North[eu-north-1]
+    NAPI[WebSocket API and request handlers] -->|Validate and publish| NB[EventBridge bus]
+    NAPI -->|Connect and disconnect| NT[(Connection leases)]
+    NB --> ND[Delivery Lambda]
+    NT -->|Query regional leases| ND
+    ND -->|Other active connections| NAPI
+  end
+  subgraph Central[eu-central-1]
+    CAPI[WebSocket API and request handlers] -->|Validate and publish| CB[EventBridge bus]
+    CAPI -->|Connect and disconnect| CT[(Connection leases)]
+    CB --> CD[Delivery Lambda]
+    CT -->|Query regional leases| CD
+    CD -->|Other active connections| CAPI
+  end
+  NB -->|Stockholm-origin events only| CB
+  CB -->|Frankfurt-origin events only| NB
 ```
 
-Both regions run this same stack. Messages may be duplicated, delayed, missed or delivered out of order. Lambda status codes are not chat acknowledgements. See [architecture and operational limits](ARCHITECTURE.md).
+An unsigned handshake is rejected before the connection handler. Both regions run this same stack but do not replicate sockets, provide automatic failover, or retain history. Clients must reconnect to the surviving endpoint. Messages may be duplicated, delayed, missed or delivered out of order. See [architecture and operational limits](ARCHITECTURE.md).
 
 ## Optional: signed clients on AWS (billable)
 
-Local verification **does not deploy**. For a separately authorized demo use an isolated, CDK-bootstrapped account in both regions. Review both templates, IAM, quotas, failure destinations and the table's **DESTROY** policy before deploying. From `cdk/` after verification, the optional deployment command is `./node_modules/.bin/cdk deploy ChatAppStack-eu-north-1 ChatAppStack-eu-central-1`. Both peer buses must exist before testing. For cleanup, `./node_modules/.bin/cdk destroy --all` deletes the demo stacks and connection data.
+Local verification **does not deploy**. See the [deployment and rollback checklist](ARCHITECTURE.md#deployment-and-rollback) before deploying to an explicitly approved disposable AWS account. Both peer buses must be deployed before testing.
 
-Unsigned clients no longer work. Grant the client role `execute-api:Invoke` on `arn:aws:execute-api:REGION:ACCOUNT:API_ID/chat/$connect` for each allowed endpoint. Use temporary credentials from a local AWS profile. In a Python virtual environment with `botocore` and `websockets` 15+, substitute the exported `websocket-api-REGION` URLs, then run Bob first and Alice second in separate terminals:
+Grant the client role `execute-api:Invoke` on `arn:aws:execute-api:REGION:ACCOUNT:API_ID/chat/$connect` for each allowed endpoint. Use temporary credentials from a local AWS profile. From the repository root, install the locked client dependencies:
 
 ```sh
-python scripts/client.py wss://BOB_API_ID.execute-api.eu-central-1.amazonaws.com/chat
-python scripts/client.py wss://ALICE_API_ID.execute-api.eu-north-1.amazonaws.com/chat 'hello Bob'
+python3 -m venv .venv
+.venv/bin/python -m pip install -r scripts/requirements.txt
 ```
 
-Bob prints `{"data":"hello Bob"}`. The one-shot sender does not wait for an acknowledgement. Send nonblank text only; both input and escaped JSON output must fit 32 KiB. Reconnect with a fresh signature after disconnect, ten minutes idle or two hours total. IAM is checked on connection, not per message. Never place credentials in URLs. Browser authorization would require a separate short-lived ticket design.
+Substitute the exported `websocket-api-REGION` URLs. Start **Bob (Frankfurt)** before **Alice (Stockholm)** in separate terminals:
+
+```sh
+# Terminal 1: Bob (receives one frame)
+AWS_PROFILE=chat-demo .venv/bin/python scripts/client.py wss://BOB_API_ID.execute-api.eu-central-1.amazonaws.com/chat
+
+# Terminal 2: Alice (sends one frame)
+AWS_PROFILE=chat-demo .venv/bin/python scripts/client.py wss://ALICE_API_ID.execute-api.eu-north-1.amazonaws.com/chat 'hello Bob'
+```
+
+Bob prints `{"data":"hello Bob"}`. Alice gets no acknowledgement. Send nonblank text only; both input and escaped JSON output must fit 32 KiB. Reconnect with a fresh signature after disconnect, ten minutes idle or two hours total. IAM is checked on connection, not per message. Never place credentials in URLs. For both delivery directions and unsigned-handshake checks, use the [isolated AWS smoke test](ARCHITECTURE.md#aws-smoke-test).
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Original AWS design](https://aws.amazon.com/blogs/compute/building-serverless-multi-region-websocket-apis/)

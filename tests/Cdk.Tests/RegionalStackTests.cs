@@ -46,6 +46,67 @@ public sealed class RegionalStackTests
         CheckFunctionsAndRoles(template, resources, region, peerBus);
         CheckRouting(template, resources, region, peerBus);
         CheckFailureDestinations(template, resources);
+        template.ResourceCountIs("AWS::CloudWatch::Alarm", 0);
+        Assert.Null(Props(resources, "WebSocketStageC46B7E43")["AccessLogSettings"]);
+    }
+
+    [Theory]
+    [InlineData("eu-north-1")]
+    [InlineData("eu-central-1")]
+    public void OptInMonitoringUsesRegionalNotificationsAndMetadataOnlyAccessLogs(string region)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts/cdk-observed", $"ChatAppStack-{region}.template.json");
+        var resources = JsonNode.Parse(File.ReadAllText(path))!["Resources"]!.AsObject();
+        var settings = Props(resources, "WebSocketStageC46B7E43")["AccessLogSettings"]!;
+        var logGroup = (string)settings["DestinationArn"]!["Fn::GetAtt"]![0]!;
+        Exact(7, Props(resources, logGroup)["RetentionInDays"]);
+        Exact(new Dictionary<string, string>
+        {
+            ["requestId"] = "$context.requestId",
+            ["route"] = "$context.routeKey",
+            ["status"] = "$context.status",
+            ["integrationStatus"] = "$context.integration.status",
+            ["latencyMs"] = "$context.integration.latency"
+        }, JsonNode.Parse((string)settings["Format"]!));
+
+        var alarms = OfType(resources, "AWS::CloudWatch::Alarm").ToArray();
+        foreach (var alarm in alarms)
+        {
+            Exact(new[] { Join($"arn:aws:sns:{region}:", Ref("AWS::AccountId"), ":ChatAppDemoAlarms") }, alarm["AlarmActions"]);
+            Exact("notBreaching", alarm["TreatMissingData"]);
+            Exact((string?)alarm["MetricName"] == "ApproximateAgeOfOldestMessage" ? 300 : 1, alarm["Threshold"]);
+        }
+
+        Assert.Equal(new[]
+        {
+            "ApproximateAgeOfOldestMessage", "ApproximateAgeOfOldestMessage",
+            "ApproximateNumberOfMessagesVisible", "ApproximateNumberOfMessagesVisible",
+            "AsyncEventsDropped", "DestinationDeliveryFailures",
+            "Errors", "Errors", "Errors", "Errors",
+            "FailedInvocations", "FailedInvocations",
+            "InvocationsFailedToBeSentToDlq", "InvocationsFailedToBeSentToDlq",
+            "PermanentFailures", "Throttles", "Throttles", "Throttles", "Throttles"
+        }, alarms.Select(a => (string)a["MetricName"]!).Order(StringComparer.Ordinal));
+
+        foreach (var metric in new[] { "FailedInvocations", "InvocationsFailedToBeSentToDlq" })
+        {
+            var targets = alarms.Where(a => (string?)a["MetricName"] == metric)
+                .Select(alarm =>
+                {
+                    Exact("AWS/Events", alarm["Namespace"]);
+                    var dimensions = alarm["Dimensions"]!.AsArray();
+                    var bus = dimensions.Single(d => (string?)d!["Name"] == "EventBusName");
+                    Exact(Ref(Bus), bus!["Value"]);
+                    return (string)dimensions.Single(d => (string?)d!["Name"] == "RuleName")!["Value"]!["Ref"]!;
+                });
+            Assert.Equal(["ForwardChatMessageB897F6AC", "ProcessRequestRole0110B383"], targets.Order(StringComparer.Ordinal));
+        }
+
+        var filter = Assert.Single(OfType(resources, "AWS::Logs::MetricFilter"));
+        Exact(new[]
+        {
+            new { MetricNamespace = "ChatApp/Delivery", MetricName = "PermanentFailures", MetricValue = "$.PermanentFailures" }
+        }, filter["MetricTransformations"]);
     }
 
     private static void CheckApi(Template template, JsonObject resources)
@@ -172,15 +233,16 @@ public sealed class RegionalStackTests
             Assert.Equal(queue == TargetFailures ? 3 : 1, statements.Count);
             Exact("Deny", statements[0]!["Effect"]);
             Exact("false", statements[0]!["Condition"]!["Bool"]!["aws:SecureTransport"]);
+            var sources = new List<string>();
             foreach (var grant in statements.Skip(1))
             {
                 Exact("Allow", grant!["Effect"]);
                 Exact("sqs:SendMessage", grant["Action"]);
                 Exact(Arn(queue), grant["Resource"]);
                 Exact(new { Service = "events.amazonaws.com" }, grant["Principal"]);
-                Assert.Contains((string)grant["Condition"]!["ArnEquals"]!["aws:SourceArn"]!["Fn::GetAtt"]![0]!,
-                    new[] { "ProcessRequestRole0110B383", "ForwardChatMessageB897F6AC" });
+                sources.Add((string)grant["Condition"]!["ArnEquals"]!["aws:SourceArn"]!["Fn::GetAtt"]![0]!);
             }
+            Assert.Equal(queue == TargetFailures ? ["ForwardChatMessageB897F6AC", "ProcessRequestRole0110B383"] : [], sources.Order());
         }
     }
 

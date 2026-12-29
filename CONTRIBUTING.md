@@ -1,10 +1,18 @@
 # Contributing to Chat App
 
-Follow the [local setup](README.md#try-it-locally) and run `./verify.sh` before opening a PR to `main`. This runs locked restores, format verification, Release build, packaging, offline synth, handler and CDK tests, merge-policy fixtures, actionlint and local Markdown link checks. Use `dotnet format ChatApp.slnx --no-restore` for formatting. Do not upload binlogs: they can include environment data.
+## Local checks
 
-Edit NuGet versions in `Directory.Packages.props` and refresh locks with `dotnet restore ChatApp.slnx --force-evaluate`. For CDK CLI updates, use `npm install --prefix cdk --save-dev --save-exact aws-cdk@VERSION`. Commit affected locks alongside manifests. Weekly Dependabot groups compatible version bumps, not majors or security fixes. CI also runs dependency review on PRs, CodeQL for C# and Actions, and push/weekly transitive audits. Investigate feed failures and lower-severity findings; high and critical advisories block audits.
+Run the handler tests without Docker, deployment artifacts, or AWS credentials:
 
-The [review](docs/architecture-review.md) is the historical plan. Stable versions were rechecked on 2026-12-29. The SDK floor is 10.0.403 (available locally), rolling to the latest 10.0.4xx patch; revisit the floor by 2027-01-31. Direct constructor injection replaces the DI container and unused configuration. The SDK analyzers and CodeQL replace SecurityCodeScan. Legacy tracing differences are documented in [architecture](ARCHITECTURE.md).
+```sh
+dotnet test tests/ChatApp.Tests -c Release -p:RestoreLockedMode=true --filter 'Scope!=Integration'
+```
+
+Follow the [local setup](README.md#try-it-locally) and run `./verify.sh` before opening a PR to `main`. This runs locked restores, format verification, Release build, packaging, offline synth (with and without monitoring), .NET tests, merge-policy and link fixtures, credential-free client tests, actionlint and local Markdown link and heading checks. Use `dotnet format ChatApp.slnx --no-restore` for formatting. Do not upload binlogs: they can include environment data.
+
+Edit NuGet versions in `Directory.Packages.props` and refresh locks with `dotnet restore ChatApp.slnx --force-evaluate`. For CDK CLI updates, use `npm install --prefix cdk --save-dev --save-exact aws-cdk@VERSION`. For Python client updates, edit `scripts/requirements.in` and run `uv pip compile --python-version 3.12 --no-header scripts/requirements.in -o scripts/requirements.txt`. Commit affected locks alongside manifests. Dependabot groups compatible NuGet, npm and Actions version bumps and checks the client dependencies separately. CI runs dependency review on PRs, CodeQL for C# and Actions, and push/weekly NuGet and npm transitive audits. Investigate feed failures and lower-severity findings; high and critical advisories block audits.
+
+The [historical review](https://github.com/markuslindberg/aws-serverless-chat-app-example/blob/dd32a5286eb1e1cce3d2269ed774010335cadf78/docs/architecture-review.md) records the modernization baseline. The SDK floor is 10.0.403, rolling to the latest 10.0.4xx patch. Legacy tracing differences are documented under [monitoring](ARCHITECTURE.md#failure-handling-and-monitoring).
 
 ## Manual merge gate
 

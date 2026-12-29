@@ -14,7 +14,7 @@ internal static class Startup
 
     internal static string Region => Required("AWS_REGION");
 
-    internal static ConnectionStore Store() => new(new AmazonDynamoDBClient(), Required("TABLE_NAME"));
+    internal static ConnectionStore Store() => new(new AmazonDynamoDBClient(), Required("TABLE_NAME"), Logger);
 
     internal static EventPublisher Publisher() => new(
         new AmazonEventBridgeClient(new AmazonEventBridgeConfig { MaxErrorRetry = 0 }),

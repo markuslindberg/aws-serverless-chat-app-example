@@ -11,8 +11,9 @@ public sealed class WebSocketConnectFunction(IConnectionStore store, TimeProvide
     public Task<APIGatewayProxyResponse> HandleAsync(APIGatewayProxyRequest request, ILambdaContext context) =>
         Invocation.RunAsync(context, logger, async (_, token) =>
         {
-            var lease = clock.GetUtcNow().AddHours(2).ToUnixTimeSeconds();
-            await store.PutAsync(new Connection(request.RequestContext.ConnectionId, lease), token);
+            var registeredAt = clock.GetUtcNow();
+            var lease = registeredAt.AddHours(2).ToUnixTimeSeconds();
+            await store.PutAsync(new Connection(request.RequestContext.ConnectionId, lease, registeredAt.ToUnixTimeSeconds()), token);
             return new APIGatewayProxyResponse { StatusCode = 200, Body = "Connected" };
         });
 }

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Amazon.ApiGatewayManagementApi.Model;
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
@@ -32,13 +33,17 @@ public sealed class HandlerTests(ITestOutputHelper output) : IEventPublisher, IW
     private readonly ConcurrentBag<string> logs = [];
     private readonly Queue<PutEventsResponse> results = new();
     private readonly List<Connection> connections = [];
+    private readonly TestClock clock = new();
+    private readonly TaskCompletionSource sendStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource sendCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int running;
     private int peak;
     private int delayMs;
+    private bool pendingSocketReady;
 
     private ILogger Logger => new LoggerConfiguration().WriteTo.Sink(this).CreateLogger();
     private WebSocketRequestFunction Request => new(this, Region, Logger);
-    private WebSocketResponseFunction Delivery => new(this, this, Region, TimeProvider.System, Logger);
+    private WebSocketResponseFunction Delivery => new(this, this, Region, clock, Logger);
 
     private static T Fixture<T>(string name)
     {
@@ -50,14 +55,18 @@ public sealed class HandlerTests(ITestOutputHelper output) : IEventPublisher, IW
     public async Task TwoClientsExchangeTextWithoutEcho()
     {
         var request = Fixture<APIGatewayProxyRequest>("request");
-        var connect = new WebSocketConnectFunction(this, TimeProvider.System, Logger);
-        var now = DateTimeOffset.UtcNow;
+        var connect = new WebSocketConnectFunction(this, clock, Logger);
+        var now = clock.GetUtcNow();
         foreach (var id in new[] { "bob", "alice" })
         {
             request.RequestContext.ConnectionId = id;
             Assert.Equal(200, (await connect.HandleAsync(request, context)).StatusCode);
         }
-        Assert.InRange(connections[0].ExpiresAt, now.AddHours(2).ToUnixTimeSeconds(), DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeSeconds());
+        Assert.All(connections, connection =>
+        {
+            Assert.Equal(now.AddHours(2).ToUnixTimeSeconds(), connection.ExpiresAt);
+            Assert.Equal(now.ToUnixTimeSeconds(), connection.RegisteredAt);
+        });
         results.Enqueue(Failure("ThrottlingException"));
         Assert.Equal(200, (await Request.HandleAsync(request, context)).StatusCode);
         Assert.Equal(2, published.Count);
@@ -85,10 +94,26 @@ public sealed class HandlerTests(ITestOutputHelper output) : IEventPublisher, IW
         Assert.Equal("ChatEventBus", entry.EventBusName);
         Assert.Equal("WebSocketRequestFunction", entry.Source);
         Assert.Equal("ChatMessageReceived", entry.DetailType);
-        using var detail = JsonDocument.Parse(entry.Detail);
-        Assert.Equal("alice", detail.RootElement.GetProperty("SenderConnectionId").GetString());
-        Assert.Equal("hello Bob", detail.RootElement.GetProperty("Message").GetString());
-        Assert.Equal(Region, detail.RootElement.GetProperty("OriginRegion").GetString());
+        var detail = JsonNode.Parse(entry.Detail)!;
+        var messageId = detail["MessageId"]!.GetValue<string>();
+        Assert.True(Guid.TryParse(messageId, out _));
+        Assert.True(JsonNode.DeepEquals(JsonSerializer.SerializeToNode(new
+        {
+            ChatId = "DEFAULT",
+            SenderConnectionId = "alice",
+            Message = "hello Bob",
+            MessageId = messageId,
+            OriginRegion = Region
+        }), detail));
+        using var evt = new MemoryStream(Encoding.UTF8.GetBytes($"{{\"region\":\"{Region}\",\"detail\":{entry.Detail}}}"));
+        var message = new SourceGeneratorLambdaJsonSerializer<LambdaJsonSerializerContext>().Deserialize<CloudWatchEvent<MessageEvent>>(evt);
+        connections.Add(new Connection("bob", long.MaxValue));
+        await Delivery.HandleAsync(message, context);
+        Assert.Equal("{\"data\":\"hello Bob\"}", sent["bob"]);
+        Assert.Contains(logs, entry => JsonNode.Parse(entry) is { } log
+            && log["FailureCategory"]?.GetValue<string>() == "RetryableServiceError"
+            && log.AsObject().ContainsKey("FailedEntries")
+            && log["FailedEntries"] is null);
         AssertRedaction();
     }
 
@@ -136,6 +161,7 @@ public sealed class HandlerTests(ITestOutputHelper output) : IEventPublisher, IW
         });
         await Assert.ThrowsAsync<InvalidOperationException>(() => Request.HandleAsync(Fixture<APIGatewayProxyRequest>("request"), context));
         Assert.Single(published);
+        Assert.Contains(logs, entry => JsonNode.Parse(entry)?["FailedEntries"]?.GetValue<int>() == count);
     }
 
     [Theory]
@@ -156,7 +182,7 @@ public sealed class HandlerTests(ITestOutputHelper output) : IEventPublisher, IW
     {
         var message = Fixture<CloudWatchEvent<MessageEvent>>("legacy");
         connections.AddRange(new[] { "alice", "gone", "throttled", "throw", "bob" }.Select(id => new Connection(id, long.MaxValue)));
-        connections.Add(new Connection("expired", DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+        connections.Add(new Connection("expired", clock.GetUtcNow().ToUnixTimeSeconds()));
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Delivery.HandleAsync(message, context));
         Assert.DoesNotContain("private-token", error.ToString());
         Assert.Equal("gone", Assert.Single(removed));
@@ -170,16 +196,107 @@ public sealed class HandlerTests(ITestOutputHelper output) : IEventPublisher, IW
     }
 
     [Fact]
+    public async Task GoneDuringHandshakeKeepsLeaseForLaterDelivery()
+    {
+        var request = Fixture<APIGatewayProxyRequest>("request");
+        request.RequestContext.ConnectionId = "pending";
+        await new WebSocketConnectFunction(this, clock, Logger).HandleAsync(request, context);
+        var message = Fixture<CloudWatchEvent<MessageEvent>>("legacy");
+        clock.Advance(TimeSpan.FromSeconds(9));
+        await Delivery.HandleAsync(message, context);
+        Assert.Empty(removed);
+        Assert.Empty(sent);
+
+        pendingSocketReady = true;
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await Delivery.HandleAsync(message, context);
+        Assert.Equal("{\"data\":\"hello Bob\"}", sent["pending"]);
+
+        pendingSocketReady = false;
+        await Delivery.HandleAsync(message, context);
+        Assert.Equal("pending", Assert.Single(removed));
+    }
+
+    [Fact]
+    public async Task PermanentCallbackFailureDoesNotRetryHealthyPosts()
+    {
+        connections.AddRange([new("denied", long.MaxValue), new("bob", long.MaxValue)]);
+        await Delivery.HandleAsync(Fixture<CloudWatchEvent<MessageEvent>>("legacy"), context);
+        Assert.Equal("bob", Assert.Single(sent).Key);
+        Assert.Contains(logs, entry => JsonNode.Parse(entry)?["PermanentFailures"]?.GetValue<int>() == 1);
+        AssertRedaction();
+    }
+
+    [Fact]
     public async Task DeadlineCancelsOutstandingSend()
     {
         context.RemainingTime = TimeSpan.FromMilliseconds(350);
         connections.Add(new Connection("bob", long.MaxValue));
         delayMs = Timeout.Infinite;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Delivery.HandleAsync(Fixture<CloudWatchEvent<MessageEvent>>("legacy"), context).WaitAsync(TimeSpan.FromSeconds(3)));
+        var delivery = Delivery.HandleAsync(Fixture<CloudWatchEvent<MessageEvent>>("legacy"), context);
+        await sendStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(delivery.IsCompleted);
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => delivery.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(sendCanceled.Task.IsCompletedSuccessfully);
         Assert.Empty(sent);
     }
 
     [Fact]
+    public async Task InvalidLeasesDoNotBlockRecipientsOnLaterPages()
+    {
+        using var client = new FakeTable();
+        var store = new ConnectionStore(client, "ChatConnectionsTable", Logger);
+        await new WebSocketResponseFunction(store, this, Region, clock, Logger)
+            .HandleAsync(Fixture<CloudWatchEvent<MessageEvent>>("legacy"), context);
+        Assert.Equal("bob", Assert.Single(sent).Key);
+        Assert.Contains(logs, entry => JsonNode.Parse(entry)?["Reason"]?.GetValue<string>() == "InvalidKeyOrExpiry");
+        Assert.Contains(logs, entry => JsonNode.Parse(entry)?["Reason"]?.GetValue<string>() == "InvalidRegistration");
+    }
+
+    [Fact]
+    public async Task QueryFailureStillFailsDelivery()
+    {
+        using var client = new FakeTable(failRead: true);
+        var store = new ConnectionStore(client, "ChatConnectionsTable", Logger);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new WebSocketResponseFunction(store, this, Region, clock, Logger)
+            .HandleAsync(Fixture<CloudWatchEvent<MessageEvent>>("legacy"), context));
+        Assert.Empty(sent);
+        AssertRedaction();
+    }
+
+    private sealed class FakeTable(bool failRead = false) : AmazonDynamoDBClient("local", "local", Amazon.RegionEndpoint.EUNorth1)
+    {
+        public override Task<QueryResponse> QueryAsync(QueryRequest request, CancellationToken cancellationToken = default)
+        {
+            if (failRead)
+                throw new AmazonDynamoDBException("private-token");
+
+            if (request.ExclusiveStartKey is { Count: > 0 })
+                return Task.FromResult(new QueryResponse
+                {
+                    Items = [new() { ["connectionId"] = new("bob"), ["ttl"] = new() { N = "4102444800" } }]
+                });
+
+            var startKey = new Dictionary<string, AttributeValue>
+            {
+                ["chatId"] = new("DEFAULT"),
+                ["connectionId"] = new("malformed")
+            };
+            return Task.FromResult(new QueryResponse
+            {
+                Items =
+                [
+                    new() { ["connectionId"] = new("missing-expiry") },
+                    new() { ["connectionId"] = new("malformed"), ["ttl"] = new() { N = "4102444800" }, ["registeredAt"] = new("not-a-number") }
+                ],
+                LastEvaluatedKey = startKey
+            });
+        }
+    }
+
+    [Fact]
+    [Trait("Scope", "Integration")]
     public async Task LocalTablePaginatesAndDeletesRealKeys()
     {
         var endpoint = Environment.GetEnvironmentVariable("DYNAMODB_LOCAL_URL");
@@ -193,7 +310,7 @@ public sealed class HandlerTests(ITestOutputHelper output) : IEventPublisher, IW
             AttributeDefinitions = [new("chatId", ScalarAttributeType.S), new("connectionId", ScalarAttributeType.S)],
             KeySchema = [new("chatId", KeyType.HASH), new("connectionId", KeyType.RANGE)]
         });
-        var store = new ConnectionStore(client, table);
+        var store = new ConnectionStore(client, table, Logger);
         for (var i = 0; i < 201; i++)
             await store.PutAsync(new Connection($"id{i}", 4102444800), default);
         await store.DeleteAsync("id0", default);
@@ -229,14 +346,28 @@ public sealed class HandlerTests(ITestOutputHelper output) : IEventPublisher, IW
         switch (id)
         {
             case "gone": throw new GoneException("private-token");
+            case "pending" when !pendingSocketReady: throw new GoneException("private-token");
+            case "denied": throw new ForbiddenException("private-token") { StatusCode = System.Net.HttpStatusCode.Forbidden };
             case "throttled": throw new Amazon.ApiGatewayManagementApi.Model.LimitExceededException("private-header");
             case "throw": throw new IOException("private-token");
         }
         var count = Interlocked.Increment(ref running);
         lock (sent)
             peak = Math.Max(peak, count);
-        await Task.Delay(delayMs, token);
-        Interlocked.Decrement(ref running);
+        sendStarted.TrySetResult();
+        try
+        {
+            await Task.Delay(delayMs, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            sendCanceled.TrySetResult();
+            throw;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref running);
+        }
         sent[id] = Encoding.UTF8.GetString(data);
     }
 
@@ -267,5 +398,43 @@ public sealed class HandlerTests(ITestOutputHelper output) : IEventPublisher, IW
         Assert.Contains("TraceId", text);
         foreach (var secret in new[] { "private-header", "private-token", "hello Bob", "Authorization", "X-Amz-Security-Token" })
             Assert.DoesNotContain(secret, text);
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        private DateTimeOffset now = new(2026, 12, 29, 0, 0, 0, TimeSpan.Zero);
+        private DeadlineTimer? timer;
+
+        public override DateTimeOffset GetUtcNow() => now;
+
+        internal void Advance(TimeSpan by)
+        {
+            now += by;
+            timer?.Fire(now);
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            timer = new DeadlineTimer(callback, state, now + dueTime);
+
+        private sealed class DeadlineTimer(TimerCallback callback, object? state, DateTimeOffset dueAt) : ITimer
+        {
+            private TimerCallback? action = callback;
+
+            internal void Fire(DateTimeOffset now)
+            {
+                if (now >= dueAt)
+                    Interlocked.Exchange(ref action, null)?.Invoke(state);
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+
+            public void Dispose() => Interlocked.Exchange(ref action, null);
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 }

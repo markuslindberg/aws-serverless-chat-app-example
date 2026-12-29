@@ -1,0 +1,2 @@
+botocore==1.45.9
+websockets==17.4
