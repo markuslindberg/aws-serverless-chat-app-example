@@ -23,9 +23,13 @@
       },
       "System.Reflection.MetadataLoadContext": {
         "type": "Direct",
-        "requested": "[10.0.16, )",
-        "resolved": "10.0.16",
-        "contentHash": "3614MmetPf9w0TT52lnXGDqxUF7ZAZ5FqV7JzoApmqal1oiWd6bMd/vpzBGZWRVPZArpM2IRCItosqDavo7OoQ=="
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "BUl9K6j/c8XeqxwLhvwAKRcU7QyfQe1MJZa34qPP4+glyOGSj7b1WQOM1GIffx6AC9apoLvlpmFhZm+yvzqqRw==",
+        "dependencies": {
+          "System.Collections.Immutable": "11.0.1",
+          "System.Reflection.Metadata": "11.0.1"
+        }
       },
       "xunit": {
         "type": "Direct",
@@ -76,10 +80,23 @@
           "Microsoft.TestPlatform.ObjectModel": "18.13.0"
         }
       },
+      "System.Collections.Immutable": {
+        "type": "Transitive",
+        "resolved": "11.0.1",
+        "contentHash": "Y57QYFHx4vSNqcGf46GUqk224aKijLzXSHtI53mCuGe9QZfvuEfnP7jPJwmlhO0XUn3Kw+nevHhl3Yicg1/ldg=="
+      },
       "System.IO.Hashing": {
         "type": "Transitive",
         "resolved": "11.0.0",
         "contentHash": "U+Bv2qCYt6eONi+arSP0QIp4uTO6os6uceBsqiAwruZ+Wo2HrRhO/0tj38M9URJtS+4DhAtT3ka2TGNFYsnhyQ=="
+      },
+      "System.Reflection.Metadata": {
+        "type": "Transitive",
+        "resolved": "11.0.1",
+        "contentHash": "2mRv/VkxV7GHo715D+DSTfNobhvoj0P1UVTNZGR+fOtordWdvbG8GO3g2q61JxgFC3WmMm7iLYtbJWi9R7tFqg==",
+        "dependencies": {
+          "System.Collections.Immutable": "11.0.1"
+        }
       },
       "xunit.abstractions": {
         "type": "Transitive",
